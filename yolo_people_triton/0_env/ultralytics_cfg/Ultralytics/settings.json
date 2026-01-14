@@ -1,0 +1,21 @@
+{
+  "settings_version": "0.0.6",
+  "datasets_dir": "/workspace/yolo_people_triton/datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "8e0b1b47afe770742cdbaabfd1b4e5680f08dbb34c29924d035054dcd805e9b8",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "hub": true,
+  "mlflow": true,
+  "neptune": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": false
+}

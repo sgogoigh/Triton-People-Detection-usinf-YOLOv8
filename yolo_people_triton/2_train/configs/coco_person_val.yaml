@@ -1,0 +1,6 @@
+path: /workspace/yolo_people_triton/1_data/coco_person_yolo
+train: images/val
+val: images/val
+
+names:
+  0: person

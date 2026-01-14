@@ -1,0 +1,500 @@
+Commands and checks
+
+nvidia-smi           # check gpu stats
+nvidia-smi -L        # check gpu name
+
+# checking cuda availability
+python3 - <<'PY'
+import torch
+print("Torch:", torch.__version__)
+print("CUDA available:", torch.cuda.is_available())
+print("Torch CUDA:", torch.version.cuda)
+if torch.cuda.is_available():
+    print("GPU:", torch.cuda.get_device_name(0))
+PY
+
+# packages for yolov8
+pip install -U pip
+pip install ultralytics opencv-python onnx onnxruntime-gpu pycocotools tqdm matplotlib
+yolo checks
+
+# creating folder structure
+mkdir -p /workspace/yolo_people_triton/{0_env,1_data/{coco_raw,coco_person_yolo,videos},2_train/{configs,runs,weights},3_export/{onnx,trt,sanity_checks},4_triton/{model_repository,clients},5_demo/{record,outputs}} && \
+cd /workspace/yolo_people_triton && \
+echo "✅ Project root:" && pwd && \
+echo "✅ Folder tree:" && find . -maxdepth 3 -type d | sort
+
+# begin downloading coco dataset
+cd /workspace/yolo_people_triton/1_data/coco_raw
+pwd
+
+# download links and images
+wget -c http://images.cocodataset.org/zips/val2017.zip
+wget -c http://images.cocodataset.org/annotations/annotations_trainval2017.zip
+
+# extract from zip files
+unzip -q val2017.zip
+unzip -q annotations_trainval2017.zip
+
+# verification
+ls -lh
+ls -lh val2017 | head
+ls -lh annotations | head
+
+# create target yolo dataset folders
+mkdir -p /workspace/yolo_people_triton/1_data/coco_person_yolo/images/val
+mkdir -p /workspace/yolo_people_triton/1_data/coco_person_yolo/labels/val
+
+
+# convert to yolo label format
+python3 - <<'PY'
+import os, json, shutil
+from collections import defaultdict
+from tqdm import tqdm
+
+ROOT = "/workspace/yolo_people_triton"
+COCO_IMG_DIR = f"{ROOT}/1_data/coco_raw/val2017"
+COCO_ANN = f"{ROOT}/1_data/coco_raw/annotations/instances_val2017.json"
+
+OUT_IMG_DIR = f"{ROOT}/1_data/coco_person_yolo/images/val"
+OUT_LBL_DIR = f"{ROOT}/1_data/coco_person_yolo/labels/val"
+
+os.makedirs(OUT_IMG_DIR, exist_ok=True)
+os.makedirs(OUT_LBL_DIR, exist_ok=True)
+
+with open(COCO_ANN, "r") as f:
+    coco = json.load(f)
+
+# Find COCO person category id
+person_cat_id = None
+for c in coco["categories"]:
+    if c["name"] == "person":
+        person_cat_id = c["id"]
+        break
+assert person_cat_id is not None, "Could not find 'person' category!"
+
+# Map image_id -> info
+img_info = {im["id"]: (im["file_name"], im["width"], im["height"]) for im in coco["images"]}
+
+# Collect person anns per image
+anns_by_img = defaultdict(list)
+for ann in coco["annotations"]:
+    if ann.get("iscrowd", 0) == 1:
+        continue
+    if ann["category_id"] == person_cat_id:
+        anns_by_img[ann["image_id"]].append(ann)
+
+kept_images = 0
+total_labels = 0
+
+for image_id, anns in tqdm(anns_by_img.items(), desc="COCO → YOLO (person-only)"):
+    if image_id not in img_info:
+        continue
+    file_name, W, H = img_info[image_id]
+    src_img = os.path.join(COCO_IMG_DIR, file_name)
+    if not os.path.exists(src_img):
+        continue
+
+    yolo_lines = []
+    for ann in anns:
+        x, y, w, h = ann["bbox"]
+        if w < 2 or h < 2:
+            continue
+
+        xc = (x + w / 2) / W
+        yc = (y + h / 2) / H
+        wn = w / W
+        hn = h / H
+
+        # Clamp to [0,1]
+        xc = min(max(xc, 0.0), 1.0)
+        yc = min(max(yc, 0.0), 1.0)
+        wn = min(max(wn, 0.0), 1.0)
+        hn = min(max(hn, 0.0), 1.0)
+
+        yolo_lines.append(f"0 {xc:.6f} {yc:.6f} {wn:.6f} {hn:.6f}")
+
+    if not yolo_lines:
+        continue
+
+    shutil.copy2(src_img, os.path.join(OUT_IMG_DIR, file_name))
+    lbl_path = os.path.join(OUT_LBL_DIR, os.path.splitext(file_name)[0] + ".txt")
+    with open(lbl_path, "w") as f:
+        f.write("\n".join(yolo_lines))
+
+    kept_images += 1
+    total_labels += len(yolo_lines)
+
+print("\n✅ Conversion complete.")
+print("Images kept:", kept_images)
+print("Total person boxes:", total_labels)
+print("Images dir:", OUT_IMG_DIR)
+print("Labels dir:", OUT_LBL_DIR)
+PY
+
+# Create dataset YAML for Ultralytics
+cat > /workspace/yolo_people_triton/2_train/configs/coco_person_val.yaml <<'YAML'
+path: /workspace/yolo_people_triton/1_data/coco_person_yolo
+train: images/val
+val: images/val
+
+names:
+  0: person
+YAML
+
+# Making checks
+# Image/label counts match (2693)
+cd /workspace/yolo_people_triton
+echo "Images:" $(ls 1_data/coco_person_yolo/images/val | wc -l)
+echo "Labels:" $(ls 1_data/coco_person_yolo/labels/val | wc -l)
+
+# Peek label format
+head -n 5 1_data/coco_person_yolo/labels/val/*.txt | head
+
+# Validate dataset yaml
+python3 - <<'PY'
+from ultralytics.data.utils import check_det_dataset
+data = check_det_dataset("/workspace/yolo_people_triton/2_train/configs/coco_person_val.yaml")
+print("✅ Dataset OK")
+print("Resolved path:", data["path"])
+print("Train images:", data["train"])
+print("Val images:", data["val"])
+PY
+
+# Explicitly set Ultralytics config directory
+export YOLO_CONFIG_DIR=/workspace/yolo_people_triton/0_env/ultralytics_cfg
+mkdir -p $YOLO_CONFIG_DIR
+# Verify 
+yolo settings
+
+# Training YOLO
+yolo detect train \
+  model=yolov8n.pt \                                                                # Model location
+  data=/workspace/yolo_people_triton/2_train/configs/coco_person_val.yaml \         # Data location
+  epochs=20 \                                                                       # Number of iterations
+  imgsz=640 \                                                                       
+  batch=16 \                                                                        # Number of batches
+  device=0 \                                                                        # GPU                                                                          workers=8 \
+  project=/workspace/yolo_people_triton/2_train/runs \
+  name=yolo_person_v1 \
+  pretrained=True
+
+
+# Confirmation of weights
+ls -lh /workspace/yolo_people_triton/2_train/runs/yolo_person_v1/weights/
+
+# Copying weights to stable location
+cp /workspace/yolo_people_triton/2_train/runs/yolo_person_v1/weights/best.pt \
+   /workspace/yolo_people_triton/2_train/weights/best.pt
+ls -lh /workspace/yolo_people_triton/2_train/weights/best.pt
+
+# Verifications
+# Best model exists
+test -f /workspace/yolo_people_triton/2_train/weights/best.pt && echo "✅ best.pt exists"
+
+# Run checks
+yolo detect predict \
+  model=/workspace/yolo_people_triton/2_train/weights/best.pt \
+  source=/workspace/yolo_people_triton/1_data/coco_person_yolo/images/val \
+  imgsz=640 \
+  device=0 \
+  project=/workspace/yolo_people_triton/2_train/runs \
+  name=quick_pred \
+  save=True \
+  max_det=50
+
+# Check location of output images
+ls -lh /workspace/yolo_people_triton/2_train/runs/quick_pred | head
+
+
+# Exporting to ONNX model
+yolo export \
+  model=/workspace/yolo_people_triton/2_train/weights/best.pt \
+  format=onnx \
+  opset=17 \
+  dynamic=True \
+  simplify=False \
+  imgsz=640
+
+# Exporting to 3_export folder
+mkdir -p /workspace/yolo_people_triton/3_export/onnx
+cp /workspace/yolo_people_triton/2_train/weights/best.onnx /workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx
+ls -lh /workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx
+
+# Checking ONNX Input Tensor Shape (dynamic)
+python3 - <<'PY'
+import onnx
+m = onnx.load("/workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx")
+inp = m.graph.input[0]
+dims = [d.dim_param if d.dim_param else d.dim_value for d in inp.type.tensor_type.shape.dim]
+print("✅ ONNX input name:", inp.name)
+print("✅ ONNX input dims:", dims)
+PY
+
+# ONNX Inference Test
+# ONNX Inference Test
+import cv2
+import numpy as np
+import onnxruntime as ort
+from glob import glob
+import time
+
+onnx_path = "/workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx"
+img_dir = "/workspace/yolo_people_triton/1_data/coco_person_yolo/images/val"
+
+imgs = sorted(glob(img_dir + "/*.jpg"))[:8]
+assert len(imgs) >= 4
+
+def preprocess(p):
+    im = cv2.imread(p)
+    im = cv2.resize(im, (640, 640))
+    im = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+    im = im.astype(np.float32) / 255.0
+    im = np.transpose(im, (2, 0, 1))  # CHW
+    return im
+
+providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+sess = ort.InferenceSession(onnx_path, providers=providers)
+input_name = sess.get_inputs()[0].name
+
+# batch=1
+x1 = np.expand_dims(preprocess(imgs[0]), 0)
+t0 = time.time()
+y1 = sess.run(None, {input_name: x1})
+t1 = time.time()
+
+# batch=4
+x4 = np.stack([preprocess(p) for p in imgs[:4]], axis=0)
+t2 = time.time()
+y4 = sess.run(None, {input_name: x4})
+t3 = time.time()
+
+print("✅ ONNX Runtime providers:", sess.get_providers())
+print("✅ Batch=1 input:", x1.shape, "time:", (t1-t0)*1000, "ms")
+print("✅ Batch=4 input:", x4.shape, "time:", (t3-t2)*1000, "ms")
+
+# Print output shapes
+print("Outputs:")
+for i, o in enumerate(y1):
+    print("  batch=1 out", i, "shape:", np.array(o).shape)
+for i, o in enumerate(y4):
+    print("  batch=4 out", i, "shape:", np.array(o).shape)
+
+# Checking ONNX file exists
+test -f /workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx && echo "✅ ONNX exists"
+
+
+
+# TRITON SETUP
+# Checking if trtexec exists for Triton
+which trtexec || echo "❌ trtexec not found" (Not found)
+
+# Install TensorRT
+apt-get update
+apt-get install -y tensorrt
+
+# Verify
+which trtexec
+trtexec --version
+
+# Dynamic batching with trtexec (will take 15-20 mins)
+trtexec \
+  --onnx=/workspace/yolo_people_triton/3_export/onnx/yolo_people_dynamic.onnx \
+  --saveEngine=/workspace/yolo_people_triton/3_export/trt/yolo_people_b1_4_16_fp16.plan \
+  --fp16 \
+  --minShapes=images:1x3x640x640 \
+  --optShapes=images:4x3x640x640 \
+  --maxShapes=images:16x3x640x640 \
+  --memPoolSize=workspace:4096MiB \
+  --builderOptimizationLevel=5 \
+  --verbose
+
+# Verify engine exists
+ls -lh /workspace/yolo_people_triton/3_export/trt/
+
+# Validate dynamic batching
+# Batch 1
+trtexec \
+  --loadEngine=/workspace/yolo_people_triton/3_export/trt/yolo_people_b1_4_16_fp16.plan \
+  --shapes=images:1x3x640x640 \
+  --warmUp=200 \
+  --iterations=50
+# Batch 8
+trtexec \
+  --loadEngine=/workspace/yolo_people_triton/3_export/trt/yolo_people_b1_4_16_fp16.plan \
+  --shapes=images:8x3x640x640 \
+  --warmUp=200 \
+  --iterations=50
+
+
+
+# Setting up Triton Inference Server
+# Creating model layout (if not there yet)
+mkdir -p /workspace/yolo_people_triton/4_triton/model_repository/yolo_people_trt/1
+cp /workspace/yolo_people_triton/3_export/trt/yolo_people_b1_4_16_fp16.plan \
+   /workspace/yolo_people_triton/4_triton/model_repository/yolo_people_trt/1/model.plan
+ls -lh /workspace/yolo_people_triton/4_triton/model_repository/yolo_people_trt/1/
+
+# Making the config.pbtxt file
+cat > /workspace/yolo_people_triton/4_triton/model_repository/yolo_people_trt/config.pbtxt <<'PB'
+name: "yolo_people_trt"
+platform: "tensorrt_plan"
+max_batch_size: 16
+
+input [
+  {
+    name: "images"
+    data_type: TYPE_FP32
+    dims: [ 3, 640, 640 ]
+  }
+]
+
+output [
+  {
+    name: "output0"
+    data_type: TYPE_FP32
+    dims: [ 5, 8400 ]
+  }
+]
+
+dynamic_batching {
+  preferred_batch_size: [ 2, 4, 8, 16 ]
+  max_queue_delay_microseconds: 2000
+}
+
+instance_group [
+  {
+    kind: KIND_GPU
+    count: 1
+  }
+]
+PB
+
+# Confirm file
+cat /workspace/yolo_people_triton/4_triton/model_repository/yolo_people_trt/config.pbtxt
+
+# Install Triton libs
+pip install tritonclient[all] grpcio
+
+# Random Inference Example
+python3 - <<'PY'
+import numpy as np, requests, json
+
+url = "http://localhost:8000/v2/models/yolo_people/infer"
+
+# random input (batch=1)
+x = np.random.rand(1,3,640,640).astype(np.float32)
+
+payload = {
+  "inputs": [{
+    "name": "images",
+    "shape": list(x.shape),
+    "datatype": "FP32",
+    "data": x.flatten().tolist()
+  }],
+  "outputs": [{"name": "output0"}]
+}
+
+r = requests.post(url, json=payload)
+print("HTTP", r.status_code)
+print(r.text[:500])
+PY
+
+
+# Inference checks now
+python3 - <<'PY'
+import numpy as np, requests
+
+URL = "http://localhost:8000/v2/models/yolo_people/infer"
+
+CONF_THRES = 0.30
+IOU_THRES  = 0.45
+
+def nms(boxes, scores, iou_thres=0.45):
+    # boxes: [N,4] xyxy
+    x1 = boxes[:,0]
+    y1 = boxes[:,1]
+    x2 = boxes[:,2]
+    y2 = boxes[:,3]
+    areas = (x2 - x1) * (y2 - y1)
+
+    order = scores.argsort()[::-1]
+    keep = []
+
+    while order.size > 0:
+        i = order[0]
+        keep.append(i)
+
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
+        inter = w * h
+        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
+
+        inds = np.where(iou <= iou_thres)[0]
+        order = order[inds + 1]
+
+    return keep
+
+# dummy input (random image)
+x = np.random.rand(1,3,640,640).astype(np.float32)
+
+payload = {
+  "inputs": [{
+    "name": "images",
+    "shape": list(x.shape),
+    "datatype": "FP32",
+    "data": x.flatten().tolist()
+  }],
+  "outputs": [{"name": "output0"}]
+}
+
+r = requests.post(URL, json=payload)
+r.raise_for_status()
+out = r.json()["outputs"][0]
+
+y = np.array(out["data"], dtype=np.float32).reshape(out["shape"])  # [1,5,8400]
+y = y[0]  # [5,8400]
+
+cx, cy, w, h, score = y[0], y[1], y[2], y[3], y[4]
+
+# convert cxcywh -> xyxy
+x1 = cx - w/2
+y1 = cy - h/2
+x2 = cx + w/2
+y2 = cy + h/2
+
+boxes = np.stack([x1,y1,x2,y2], axis=1)   # [8400,4]
+scores = score
+
+# filter by confidence
+mask = scores > CONF_THRES
+boxes_f = boxes[mask]
+scores_f = scores[mask]
+
+print("Total preds:", boxes.shape[0])
+print("Above conf:", boxes_f.shape[0])
+
+if boxes_f.shape[0] == 0:
+    print("No detections (random input). Try with a real preprocessed image input.")
+    raise SystemExit
+
+keep = nms(boxes_f, scores_f, IOU_THRES)
+boxes_n = boxes_f[keep]
+scores_n = scores_f[keep]
+
+# sort again
+order = scores_n.argsort()[::-1]
+boxes_n = boxes_n[order]
+scores_n = scores_n[order]
+
+print("\nTop detections after NMS:")
+for i in range(min(10, len(scores_n))):
+    b = boxes_n[i]
+    s = scores_n[i]
+    print(f"{i:02d} score={s:.3f} box=[{b[0]:.1f},{b[1]:.1f},{b[2]:.1f},{b[3]:.1f}]")
+PY

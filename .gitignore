@@ -1,0 +1,184 @@
+coco_raw/
+instances_train2017.json
+val2017.zip
+untitled1.txt
+untitled.txt
+############################################
+# Core: OS / Editor / Python
+############################################
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.tmp
+*.bak
+*.log
+
+.vscode/
+.idea/
+*.code-workspace
+
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.pkl
+*.pickle
+*.pt
+*.pth
+*.npz
+*.npy
+*.onnx_cache
+*.mypy_cache/
+.pytest_cache/
+.cache/
+.ipynb_checkpoints/
+
+# Virtual envs
+venv/
+.venv/
+env/
+ENV/
+pip-wheel-metadata/
+*.egg-info/
+dist/
+build/
+
+############################################
+# Docker / container / runtime artifacts
+############################################
+*.tar
+*.tar.gz
+*.tgz
+*.img
+*.qcow2
+
+# Kubernetes / Helm temp files
+*.yaml~
+*.yml~
+
+############################################
+# Triton Inference Server artifacts
+############################################
+# Triton server caches
+triton_cache/
+caches/
+**/caches/
+**/cache/
+
+# Triton logs
+tritonserver.log
+**/tritonserver.log
+
+# Triton model repo generated/temporary
+**/model_repository_index.json
+
+############################################
+# TensorRT artifacts
+############################################
+# TensorRT engines (DO NOT COMMIT)
+*.plan
+*.engine
+*.trt
+
+# TensorRT profiling / tactic cache
+*.cache
+*.timing
+*.profile
+*.graph
+*.nvprof
+*.nsys-rep
+*.qdrep
+
+############################################
+# ONNX / exported models (optional)
+############################################
+# If you want to keep ONNX in repo, remove these two lines
+*.onnx
+**/onnx/
+
+############################################
+# Video / image datasets + outputs
+############################################
+# Input videos (big)
+*.mp4
+*.mkv
+*.avi
+*.mov
+
+# Output demos / annotated videos
+**/result_demo.mp4
+**/output*.mp4
+**/*_annotated.mp4
+
+# Images / datasets
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tiff
+*.webp
+datasets/
+data/
+**/coco/
+**/images/
+**/labels/
+
+############################################
+# Large binaries / compiled libs
+############################################
+*.so
+*.dll
+*.dylib
+*.a
+*.o
+*.out
+
+############################################
+# Build folders / model compilation artifacts
+############################################
+# Your Triton binary/rootfs folders should NOT be committed
+**/triton_bin/
+**/triton_rootfs/
+**/tritonserver/
+**/bin/
+**/lib/
+
+############################################
+# YOLO exports / training outputs
+############################################
+runs/
+weights/
+results/
+exp*/
+wandb/
+
+############################################
+# Secrets / tokens / configs (IMPORTANT)
+############################################
+.env
+.env.*
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+
+# any PAT/token files
+*token*
+*secret*
+
+############################################
+# Crash dumps / core files
+############################################
+core
+core.*
+*.core
+
+############################################
+# Allow-list (force include these)
+############################################
+!.gitignore
+!README.md
+!commands.txt
+
